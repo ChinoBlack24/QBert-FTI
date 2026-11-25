@@ -43,6 +43,42 @@ h3 {
   text-align: center;
 }
 
+.pantalla-inicio,
+.pantalla-game-over {
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.pantalla-inicio img {
+  width: min(80vw, 36rem, 70vh);
+  max-height: 60vh;
+  object-fit: contain;
+  transform: translateY(-4vh);
+}
+
+.pantalla-inicio p {
+  margin: 0.5rem 0 0;
+  font-size: clamp(1rem, 3vw, 1.5rem);
+}
+
+.pantalla-game-over h1 {
+  margin: 0;
+  color: var(--resalte);
+  font-size: clamp(3rem, 12vw, 8rem);
+  line-height: 1;
+}
+
+.pantalla-game-over p {
+  margin: 1.5rem 0 0;
+  color: var(--tenue);
+}
+
 .marcador {
   position: fixed;
   top: 1rem;

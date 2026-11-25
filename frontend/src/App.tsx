@@ -3,7 +3,7 @@
  * Toda la lógica la resuelve el backend; acá solo se dibuja lo que devuelve.
  */
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { Tecla } from "./api/cliente";
 import { Panel } from "./juego/Panel";
 import { Piramide } from "./juego/Piramide";
@@ -12,14 +12,36 @@ import { useJuego } from "./juego/useJuego";
 const TECLAS: Record<string, Tecla> = { w: "w", a: "a", s: "s", d: "d" };
 
 export default function App() {
+  const [iniciado, setIniciado] = useState(false);
+  const [mostrarGameOver, setMostrarGameOver] = useState(false);
   const {
     piramide, estado, ultimo, ultimoSalto, coloresCongelados, vistaQbert, explosion, gameoverGif, error,
     puntaje, mejorPuntaje, errorPuntaje, saltar, siguienteNivel, nuevaPartida,
   } = useJuego();
 
   useEffect(() => {
+    if (!estado?.game_over) return;
+
+    const temporizador = window.setTimeout(() => setMostrarGameOver(true), 5000);
+    return () => window.clearTimeout(temporizador);
+  }, [estado?.game_over]);
+
+  useEffect(() => {
     function alApretar(ev: KeyboardEvent) {
       if (ev.repeat) return;
+      if (!iniciado) {
+        setIniciado(true);
+        return;
+      }
+
+      if (estado?.game_over) {
+        if (ev.key.toLowerCase() === "r") {
+          setMostrarGameOver(false);
+          nuevaPartida();
+        }
+        return;
+      }
+
       const tecla = ev.key.toLowerCase();
       if (tecla in TECLAS) saltar(TECLAS[tecla]);
       else if (tecla === "enter") siguienteNivel();
@@ -27,7 +49,7 @@ export default function App() {
     }
     window.addEventListener("keydown", alApretar);
     return () => window.removeEventListener("keydown", alApretar);
-  }, [saltar, siguienteNivel, nuevaPartida]);
+  }, [iniciado, estado?.game_over, saltar, siguienteNivel, nuevaPartida]);
 
   if (error) {
     return (
@@ -41,9 +63,26 @@ export default function App() {
     return <main className="centrado"><p className="tenue">Conectando…</p></main>;
   }
 
+  if (!iniciado) {
+    return (
+      <main className="pantalla-inicio">
+        <img src="/assets/Qber_logo.png" alt="Q*bert" />
+        <p>Presione cualquier tecla para empezar</p>
+      </main>
+    );
+  }
+
+  if (mostrarGameOver) {
+    return (
+      <main className="pantalla-game-over" role="status" aria-live="assertive">
+        <h1>GAME OVER</h1>
+        <p>Presione R para reiniciar</p>
+      </main>
+    );
+  }
+
   let mensaje: string | null = null;
-  if (estado.game_over) mensaje = "GAME OVER · R para reiniciar";
-  else if (estado.nivel_completo) {
+  if (estado.nivel_completo) {
     mensaje = estado.ultimo_nivel
       ? "¡Ganaste todos los niveles! · R para reiniciar"
       : "¡Nivel completo! · ENTER para seguir";
