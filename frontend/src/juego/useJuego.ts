@@ -26,7 +26,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api/cliente";
-import type { EstadoPartida, Paso, PasoTic, Piramide, Tecla } from "../api/cliente";
+import type { EstadoPartida, Paso, PasoTic, Piramide, Tecla, Transicion } from "../api/cliente";
 import { gifColision, gifGameover, reproducirEfecto } from "./efectos";
 
 /** Cada cuánto baja la bola mientras está en la pirámide, en milisegundos. */
@@ -51,6 +51,24 @@ export type VistaQbert =
 export type Evento =
   | { tipo: "salto"; paso: Paso }
   | { tipo: "tic"; paso: PasoTic };
+
+/**
+ * Una fila del registro del panel. Cada salto es una fila propia; los tics
+ * seguidos de la bola se juntan en una sola fila que crece, así no tapan
+ * lo que hizo Q*bert. Un choque de la bola cierra su fila.
+ */
+export type EntradaRegistro =
+  | { tipo: "salto"; n: number; tecla: Tecla; paso: Paso }
+  | { tipo: "bola"; n: number; hasta: number; pasos: Transicion[]; choque: PasoTic | null };
+
+/** La última transición de cada máquina, cada una por separado. */
+export type UltimasTransiciones = {
+  bola: Transicion | null;
+  vidas: Transicion | null;
+};
+
+/** Cuántas filas guarda el registro. */
+const LARGO_REGISTRO = 40;
 
 const azarEntre = ({ min, max }: { min: number; max: number }) =>
   min + Math.random() * (max - min);
@@ -87,6 +105,12 @@ export function useJuego() {
   const [explosion, setExplosion] = useState<{ id: number; src: string } | null>(null);
   const [gameoverGif, setGameoverGif] = useState<{ src: string; duracionMs: number } | null>(null);
   const [enPausa, setEnPausa] = useState(false);
+  // Pausa pedida por el usuario (tecla P): congela el reloj de la bola y las teclas.
+  const [pausaUsuario, setPausaUsuario] = useState(false);
+  const pausaUsuarioActual = useRef(false);
+  const [registro, setRegistro] = useState<EntradaRegistro[]>([]);
+  const numeroEvento = useRef(0);
+  const [ultimas, setUltimas] = useState<UltimasTransiciones>({ bola: null, vidas: null });
   const [puntaje, setPuntaje] = useState(0);
   const [mejorPuntaje, setMejorPuntaje] = useState(puntajeGuardado.puntaje);
   const [errorPuntaje, setErrorPuntaje] = useState<string | null>(puntajeGuardado.error);
@@ -105,6 +129,9 @@ export function useJuego() {
   // Temporizadores de animación pendientes, para cancelarlos al reiniciar.
   const temporizadores = useRef<ReturnType<typeof setTimeout>[]>([]);
   const secuenciaExplosion = useRef(0);
+  // Número del salto en curso. El temporizador que descongela los colores de un
+  // salto no tiene que descongelar los del salto siguiente, si ya empezó.
+  const secuenciaSalto = useRef(0);
 
   // Hasta cuándo está pausado el reloj de la bola (puede alargarse si se juntan dos pausas).
   const pausaHasta = useRef(0);
@@ -179,6 +206,11 @@ export function useJuego() {
     actualizar(nuevo);
     setUltimo(null);
     setUltimoSalto(null);
+    setRegistro([]);
+    setUltimas({ bola: null, vidas: null });
+    numeroEvento.current = 0;
+    pausaUsuarioActual.current = false;
+    setPausaUsuario(false);
     setRelojEnMarcha(false);
     setColoresCongelados(null);
     setVistaQbert({ tipo: "normal" });
@@ -201,13 +233,17 @@ export function useJuego() {
   const saltar = useCallback((tecla: Tecla) => {
     // Mientras salta o reaparece, las teclas se ignoran (no se encolan).
     const ahora = performance.now();
-    if (ahora < bloqueadoHasta.current) return;
+    if (pausaUsuarioActual.current || ahora < bloqueadoHasta.current) return;
     bloqueadoHasta.current = ahora + MS_SALTO;
 
     return encolar(async () => {
       if (!idPartida.current || !estadoActual.current) return;
       const antes = estadoActual.current;
       setColoresCongelados(antes.colores);      // el cubo cambia recién al aterrizar
+      const salto = ++secuenciaSalto.current;
+      const descongelar = () => {
+        if (secuenciaSalto.current === salto) setColoresCongelados(null);
+      };
 
       const { paso, estado } = await api.saltar(idPartida.current, tecla);
       actualizar(estado);
@@ -216,8 +252,14 @@ export function useJuego() {
         bloqueadoHasta.current = 0;
         return;
       }
+      // La animación del salto arranca ahora, con la respuesta, y no cuando se
+      // apretó la tecla: hasta que aterrice no se acepta otro salto.
+      bloquear(MS_SALTO);
       setUltimo({ tipo: "salto", paso });
       setUltimoSalto(paso);
+      const n = ++numeroEvento.current;
+      setRegistro((r) => [{ tipo: "salto" as const, n, tecla, paso }, ...r].slice(0, LARGO_REGISTRO));
+      setUltimas((u) => ({ bola: paso.retiro_bola ?? u.bola, vidas: paso.vidas }));
       setRelojEnMarcha(true);
       if (paso.choque) {
         mostrarExplosion();
@@ -242,12 +284,12 @@ export function useJuego() {
         pausar(MS_SALTO + MS_REAPARICION);
         setVistaQbert({ tipo: "cayendo", desde: antes.posicion, tecla });
         despues(MS_SALTO, () => {
-          setColoresCongelados(null);
+          descongelar();
           setVistaQbert({ tipo: "oculto" });
         });
         despues(MS_SALTO + MS_REAPARICION, () => setVistaQbert({ tipo: "normal" }));
       } else {
-        despues(MS_SALTO, () => setColoresCongelados(null));
+        despues(MS_SALTO, descongelar);
         if (paso.choque) {
           // Saltó sobre la bola: aterriza y queda quieto MS_ESPERA_CHOQUE.
           bloquear(MS_SALTO + MS_ESPERA_CHOQUE);
@@ -261,7 +303,22 @@ export function useJuego() {
     if (!idPartida.current) return;
     const { paso, estado } = await api.tic(idPartida.current);
     actualizar(estado);
-    if (paso) setUltimo({ tipo: "tic", paso });
+    if (paso) {
+      setUltimo({ tipo: "tic", paso });
+      const n = ++numeroEvento.current;
+      setRegistro((r) => {
+        const [primera, ...resto] = r;
+        const choque = paso.choque ? paso : null;
+        // Sigue la fila de la bola si es la más nueva y no terminó en choque.
+        if (primera?.tipo === "bola" && !primera.choque) {
+          const sigue = { ...primera, hasta: n, pasos: [...primera.pasos, paso.bola], choque };
+          return [sigue, ...resto];
+        }
+        const nueva: EntradaRegistro = { tipo: "bola", n, hasta: n, pasos: [paso.bola], choque };
+        return [nueva, ...r].slice(0, LARGO_REGISTRO);
+      });
+      setUltimas((u) => ({ bola: paso.retiro_bola ?? paso.bola, vidas: paso.vidas ?? u.vidas }));
+    }
     if (paso?.choque && !estado.game_over) {
       mostrarExplosion();
       reproducirEfecto("colision");
@@ -289,7 +346,7 @@ export function useJuego() {
   // El reloj: programa un tic; cuando termina, programa el siguiente. La espera
   // depende de dónde quedó la bola: fija si está bajando, al azar si está fuera.
   // No se reinicia con los saltos de Q*bert: solo al empezar o terminar el juego.
-  const enJuego = relojEnMarcha && !enPausa && estado !== null && !estado.game_over &&
+  const enJuego = relojEnMarcha && !enPausa && !pausaUsuario && estado !== null && !estado.game_over &&
     !estado.nivel_completo;
   useEffect(() => {
     if (!enJuego) return;
@@ -310,8 +367,16 @@ export function useJuego() {
     };
   }, [enJuego, tic]);
 
+  /** Tecla P: pausa o reanuda el reloj de la bola (solo presentación, no es un evento). */
+  const alternarPausa = useCallback(() => {
+    if (estadoActual.current?.game_over) return;
+    pausaUsuarioActual.current = !pausaUsuarioActual.current;
+    setPausaUsuario(pausaUsuarioActual.current);
+  }, []);
+
   return {
     piramide, estado, ultimo, ultimoSalto, coloresCongelados, vistaQbert, explosion, gameoverGif, error,
     puntaje, mejorPuntaje, errorPuntaje, saltar, siguienteNivel, nuevaPartida,
+    registro, ultimas, pausaUsuario, alternarPausa,
   };
 }

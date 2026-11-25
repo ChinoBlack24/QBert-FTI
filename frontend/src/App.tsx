@@ -5,9 +5,11 @@
 
 import { useEffect, useState } from "react";
 import type { Tecla } from "./api/cliente";
+import { Hud } from "./juego/Hud";
 import { Panel } from "./juego/Panel";
 import { Piramide } from "./juego/Piramide";
 import { useJuego } from "./juego/useJuego";
+import { useMaquinas } from "./juego/useMaquinas";
 
 const TECLAS: Record<string, Tecla> = { w: "w", a: "a", s: "s", d: "d" };
 
@@ -17,7 +19,9 @@ export default function App() {
   const {
     piramide, estado, ultimo, ultimoSalto, coloresCongelados, vistaQbert, explosion, gameoverGif, error,
     puntaje, mejorPuntaje, errorPuntaje, saltar, siguienteNivel, nuevaPartida,
+    registro, ultimas, pausaUsuario, alternarPausa,
   } = useJuego();
+  const maquinas = useMaquinas(estado?.nivel ?? null);
 
   useEffect(() => {
     if (!estado?.game_over) return;
@@ -46,10 +50,11 @@ export default function App() {
       if (tecla in TECLAS) saltar(TECLAS[tecla]);
       else if (tecla === "enter") siguienteNivel();
       else if (tecla === "r") nuevaPartida();
+      else if (tecla === "p") alternarPausa();
     }
     window.addEventListener("keydown", alApretar);
     return () => window.removeEventListener("keydown", alApretar);
-  }, [iniciado, estado?.game_over, saltar, siguienteNivel, nuevaPartida]);
+  }, [iniciado, estado?.game_over, saltar, siguienteNivel, nuevaPartida, alternarPausa]);
 
   if (error) {
     return (
@@ -90,19 +95,22 @@ export default function App() {
 
   return (
     <main className="juego">
-      <div className="marcador" aria-label="Puntajes">
-        <p aria-live="polite">Puntaje actual: <strong>{puntaje}</strong> pts</p>
-        <p>Récord: <strong>{mejorPuntaje}</strong> pts</p>
-        {errorPuntaje && <p className="error-puntaje" role="alert">{errorPuntaje}</p>}
-      </div>
       <section className="tablero">
-        <h1>Q*bert con autómatas</h1>
+        <h1 className="solo-lectores">Q*bert con autómatas</h1>
+        <Hud estado={estado} puntaje={puntaje} mejorPuntaje={mejorPuntaje} errorPuntaje={errorPuntaje} />
         <Piramide datos={piramide} estado={estado} ultimo={ultimo} ultimoSalto={ultimoSalto}
           coloresCongelados={coloresCongelados} vistaQbert={vistaQbert}
           explosion={explosion} gameoverGif={gameoverGif} />
-        {mensaje && <p className="mensaje">{mensaje}</p>}
+        {mensaje && <p className="mensaje" aria-live="polite">{mensaje}</p>}
+        {pausaUsuario && (
+          <div className="pausa" role="status">
+            <strong>Pausa</strong>
+            <span>El reloj de la bola está detenido · P para seguir</span>
+          </div>
+        )}
       </section>
-      <Panel estado={estado} ultimo={ultimo} />
+      <Panel piramide={piramide} maquinas={maquinas} estado={estado} ultimoSalto={ultimoSalto}
+        ultimas={ultimas} registro={registro} />
     </main>
   );
 }

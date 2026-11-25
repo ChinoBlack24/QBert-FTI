@@ -1,87 +1,120 @@
 /**
- * Panel lateral: nivel, vidas, avance, colores del nivel y qué hizo cada
- * máquina en el último evento (salto de Q*bert o tic de la bola).
+ * Panel lateral: cada máquina dibujada como grafo, con su estado actual y su
+ * propia última transición, y el registro de eventos. Cada tarjeta cambia solo cuando cambia su máquina: los tics de la
+ * bola no tapan lo que hizo Q*bert.
  */
 
-import type { EstadoPartida, Transicion } from "../api/cliente";
-import { COLORES } from "./colores";
-import type { Evento } from "./useJuego";
+import type { ReactNode } from "react";
+import type { EstadoPartida, Maquina, Paso, Piramide, Transicion } from "../api/cliente";
+import { type Arista, aristasMoore, type Nodo } from "./aristas";
+import { Grafo } from "./Grafo";
+import { MealyPiramide } from "./MealyPiramide";
+import type { Maquinas } from "./useMaquinas";
+import type { EntradaRegistro, UltimasTransiciones } from "./useJuego";
+import { Registro } from "./Registro";
 
-type Linea = { texto: string; choque?: boolean };
+type Tablas = { f: Record<string, Record<string, string>>; g: Record<string, string> };
+const tablas = (m: Maquina) => m as unknown as Tablas;
 
-const moore = (nombre: string, t: Transicion): Linea =>
-  ({ texto: `${nombre} ${t.q} --${t.e}--> ${t.q_nuevo}/${t.s}` });
+const flecha = (t: Pick<Transicion, "q" | "e" | "q_nuevo">) => `${t.q} —${t.e}→ ${t.q_nuevo}`;
 
-function lineasEvento(ev: Evento): Linea[] {
-  if (ev.tipo === "salto") {
-    const { movimiento: m, cubo: c, choque, vidas, retiro_bola } = ev.paso;
-    return [
-      { texto: `Mealy:  f(${m.q}, ${m.e}) = ${m.q_nuevo}` },
-      { texto: `        g(${m.q}, ${m.e}) = ${m.s}` },
-      ...(c ? [{ texto: `Cubo ${c.cubo}: ${c.q} --p--> ${c.q_nuevo}/${c.color}` }] : []),
-      ...(choque ? [{ texto: `¡Choque! Saltó sobre la bola`, choque: true }] : []),
-      moore("Vidas: ", vidas),
-      ...(retiro_bola ? [moore("Bola:  ", retiro_bola)] : []),
-    ];
-  }
-  const { bola, choque, vidas, retiro_bola } = ev.paso;
-  return [
-    moore("Bola:  ", bola),
-    ...(choque ? [{ texto: `¡Choque! La bola cayó sobre Q*bert`, choque: true }] : []),
-    ...(vidas ? [moore("Vidas: ", vidas)] : []),
-    ...(retiro_bola ? [moore("Bola:  ", retiro_bola)] : []),
-  ];
+function Tarjeta({ titulo, detalle, tono, ancha, children }: {
+  titulo: ReactNode; detalle: string; tono?: "resaltado" | "caida"; ancha?: boolean; children: ReactNode;
+}) {
+  return (
+    <section className={ancha ? "tarjeta ancha" : "tarjeta"}>
+      <header>
+        <h3>{titulo}</h3>
+        <span className={tono ? `detalle ${tono}` : "detalle"}>{detalle}</span>
+      </header>
+      {children}
+    </section>
+  );
 }
 
-export function Panel({ estado, ultimo }: { estado: EstadoPartida; ultimo: Evento | null }) {
-  const total = estado.colores.length;
+const Cargando = () => <p className="cargando">cargando tabla…</p>;
+
+/** Estados de una Moore en fila, en el orden de Q. */
+function enFila(m: Maquina, actual: string, ancho: number, y: number, rotulo: (q: string) => string): Nodo[] {
+  const paso = ancho / m.Q.length;
+  return m.Q.map((q, i) => ({
+    id: q, rotulo: rotulo(q), x: paso * (i + 0.5) + (m.Q.length <= 3 ? 0 : 6), y,
+    actual: q === actual, final: m.finales.includes(q), inicial: q === m.q0 && m.Q.length > 3,
+  }));
+}
+
+function MaquinaCubo({ cubo, estado, ultimoSalto }: { cubo: Maquina; estado: EstadoPartida; ultimoSalto: Paso | null }) {
+  const paso = ultimoSalto?.cubo ?? null;
+  const numero = paso?.cubo ?? estado.posicion;
+  const { f, g } = tablas(cubo);
+  const resaltar = paso ? { q: paso.q, e: "p", q_nuevo: paso.q_nuevo } : null;
   return (
-    <aside className="panel">
-      <h2>Nivel {estado.nivel}</h2>
+    <Tarjeta titulo={`Cubo ${numero}`} detalle={paso ? `${paso.q} —p→ ${paso.q_nuevo}/${paso.color}` : `nivel ${estado.nivel}`}
+      tono={paso ? "resaltado" : undefined}>
+      <Grafo ancho={200} alto={88} radio={19} etiqueta={`Máquina del cubo ${numero}`}
+        nodos={enFila(cubo, estado.estados_cubos[numero], 200, 54, (q) => `${q}/${g[q]}`)}
+        aristas={aristasMoore(f, resaltar, () => false)} />
+    </Tarjeta>
+  );
+}
 
-      <dl className="datos">
-        <dt>Vidas</dt>
-        <dd>{"♥".repeat(estado.vidas) || "—"} <span className="tenue">({estado.estado_vidas})</span></dd>
-        <dt>Cubos en el objetivo</dt>
-        <dd>{estado.cubos_en_objetivo} / {total}</dd>
-        <dt>Q*bert en</dt>
-        <dd>{estado.estado_movimiento}</dd>
-        <dt>Bola en</dt>
-        <dd>
-          {estado.estado_bola}
-          {estado.posicion_bola === null && <span className="tenue"> (fuera)</span>}
-        </dd>
-      </dl>
+function MaquinaBola({ bola, estado, ultima }: { bola: Maquina; estado: EstadoPartida; ultima: Transicion | null }) {
+  const { f } = tablas(bola);
+  const actual = estado.estado_bola;
+  // Solo el estado actual y adónde puede ir con s y d (la máquina entera tiene 29 estados).
+  const destinos = [...new Set([f[actual].s, f[actual].d])];
+  const nodos: Nodo[] = [{ id: actual, rotulo: actual, x: 55, y: 44, actual: true }];
+  if (destinos.length === 1) nodos.push({ id: destinos[0], rotulo: destinos[0], x: 150, y: 44 });
+  else destinos.forEach((d, i) => nodos.push({ id: d, rotulo: d, x: 150, y: i === 0 ? 20 : 68 }));
+  const aristas: Arista[] = destinos.length === 1
+    ? [{ desde: actual, hasta: destinos[0], rotulo: "s,d" }]
+    : [{ desde: actual, hasta: destinos[0], rotulo: "s" }, { desde: actual, hasta: destinos[1], rotulo: "d" }];
+  if (actual === "bF") aristas.push({ desde: actual, hasta: actual, rotulo: "X", abajo: true });
+  return (
+    <Tarjeta titulo="Bola" detalle={ultima ? flecha(ultima) : "espera el 1er salto"}
+      tono={ultima?.e === "X" ? "caida" : undefined}>
+      <Grafo ancho={200} alto={88} radio={16} etiqueta={`Bola en ${actual}`} nodos={nodos}
+        aristas={aristas.map((a) => ({ ...a, caida: a.rotulo === "X" }))} />
+    </Tarjeta>
+  );
+}
 
-      <h3>Colores de este nivel</h3>
-      <ul className="colores">
-        {estado.colores_nivel.map((c) => (
-          <li key={c.estado}>
-            <span className="muestra" style={{ background: COLORES[c.color] }} />
-            {c.estado}/{c.color}
-            {c.objetivo && <span className="tenue"> (objetivo)</span>}
-          </li>
-        ))}
-      </ul>
+function MaquinaVidas({ vidas, estado, ultima }: { vidas: Maquina; estado: EstadoPartida; ultima: Transicion | null }) {
+  const { f, g } = tablas(vidas);
+  return (
+    <Tarjeta ancha titulo="Vidas · Moore" detalle={ultima ? flecha(ultima) : estado.estado_vidas}
+      tono={ultima?.e === "X" ? "caida" : undefined}>
+      <Grafo ancho={400} alto={80} radio={17} etiqueta={`Vidas en ${estado.estado_vidas}`}
+        nodos={enFila(vidas, estado.estado_vidas, 388, 54, (q) => `${q}/${g[q]}`)}
+        aristas={aristasMoore(f, ultima, (e) => e === "X")} />
+    </Tarjeta>
+  );
+}
 
-      <h3>Último evento {ultimo && <span className="tenue">({ultimo.tipo})</span>}</h3>
-      {ultimo
-        ? (
-          <pre className="traza">
-            {lineasEvento(ultimo).map((l, i) => (
-              <div key={i} className={l.choque ? "choque" : undefined}>{l.texto}</div>
-            ))}
-          </pre>
-        )
-        : <p className="tenue">(todavía ninguno)</p>}
-
-      <h3>Controles</h3>
-      <p className="tenue ayuda">
-        W arriba-der · A arriba-izq<br />
-        S abajo-izq · D abajo-der<br />
-        ENTER siguiente nivel · R reiniciar<br />
-        La bola empieza a caer con tu primer salto.
-      </p>
+export function Panel({ piramide, maquinas, estado, ultimoSalto, ultimas, registro }: {
+  piramide: Piramide; maquinas: Maquinas; estado: EstadoPartida; ultimoSalto: Paso | null;
+  ultimas: UltimasTransiciones; registro: EntradaRegistro[];
+}) {
+  const mov = ultimoSalto?.movimiento;
+  const objetivo = estado.colores_nivel.find((c) => c.objetivo)?.estado ?? null;
+  return (
+    <aside className="panel" aria-label="Máquinas">
+      <div className="tarjetas">
+        <Tarjeta ancha titulo="Movimiento · Mealy"
+          detalle={mov ? `f(${mov.q},${mov.e}) = ${mov.q_nuevo}  g = ${mov.s}` : `en ${estado.estado_movimiento}, sin saltos`}
+          tono={mov ? (mov.s === "X" ? "caida" : "resaltado") : undefined}>
+          {maquinas.mov
+            ? <MealyPiramide piramide={piramide} mov={maquinas.mov} estado={estado} ultimoSalto={ultimoSalto} />
+            : <Cargando />}
+        </Tarjeta>
+        {maquinas.cubo ? <MaquinaCubo cubo={maquinas.cubo} estado={estado} ultimoSalto={ultimoSalto} />
+          : <Tarjeta titulo="Cubo" detalle=""><Cargando /></Tarjeta>}
+        {maquinas.bola ? <MaquinaBola bola={maquinas.bola} estado={estado} ultima={ultimas.bola} />
+          : <Tarjeta titulo="Bola" detalle=""><Cargando /></Tarjeta>}
+        {maquinas.vidas ? <MaquinaVidas vidas={maquinas.vidas} estado={estado} ultima={ultimas.vidas} />
+          : <Tarjeta ancha titulo="Vidas · Moore" detalle=""><Cargando /></Tarjeta>}
+      </div>
+      <Registro registro={registro} objetivo={objetivo} />
     </aside>
   );
 }
